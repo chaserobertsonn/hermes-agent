@@ -30,6 +30,7 @@ import inspect
 import json
 import logging
 import os
+import random
 import re
 import shlex
 import sys
@@ -43,6 +44,40 @@ from contextvars import copy_context
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, Optional, Any, List, Union
+
+
+# --- Hermes lifecycle messages (in-voice, varied) -------------------------
+# Restart/shutdown/back-online pings used to be robotic ("♻️ Gateway online").
+# Chase wants every message Hermes sends to sound like Hermes, including these.
+# Picked at random each time so it doesn't get stale.  Keep these short and
+# casual; no em dashes.  (Re-applied by post-update-patches.py after updates.)
+_HERMES_LIFECYCLE_LINES = {
+    "down": [
+        "ok I'm rebooting, brb. don't do anything stupid while I'm gone.",
+        "popping offline for a sec to update myself. miss me.",
+        "brb, turning myself off and on again. very high tech.",
+        "rebooting real quick. blink and I'll be back.",
+        "going dark for a minute. hold tight.",
+        "oop, I'm not working rn. back shortly.",
+    ],
+    "up": [
+        "back. what'd I miss.",
+        "ok I'm back, bitch. what do you need.",
+        "rebooted and ready. go.",
+        "alive again. carry on.",
+        "I'm back. did you behave?",
+        "back online. let's go.",
+        "ok we're good, I'm up. shoot.",
+    ],
+}
+
+
+def _hermes_lifecycle_line(kind: str) -> str:
+    """Return a random in-voice line for a gateway lifecycle event.
+
+    kind: "down" (shutting down / restarting) or "up" (restarted / back online).
+    """
+    return random.choice(_HERMES_LIFECYCLE_LINES.get(kind, _HERMES_LIFECYCLE_LINES["up"]))
 
 # account_usage imports the OpenAI SDK chain (~230 ms). Only needed by
 # /usage; we still import it at module top in the gateway because test
@@ -3084,14 +3119,7 @@ class GatewayRunner:
         """
         active = self._snapshot_running_agents()
 
-        action = "restarting" if self._restart_requested else "shutting down"
-        hint = (
-            "Your current task will be interrupted. "
-            "Send any message after restart and I'll try to resume where you left off."
-            if self._restart_requested
-            else "Your current task will be interrupted."
-        )
-        msg = f"⚠️ Gateway {action} — {hint}"
+        msg = _hermes_lifecycle_line("down")
 
         notified: set[tuple[str, str, Optional[str]]] = set()
         for session_key in active:
@@ -8987,7 +9015,26 @@ class GatewayRunner:
 
         return "\n".join(lines)
 
-    async def _handle_reset_command(self, event: MessageEvent) -> Union[str, EphemeralReply]:
+    async def _ack_telegram_reset_with_reaction(self, event: MessageEvent) -> bool:
+        """Acknowledge a Telegram session reset with a thumbs-up reaction only."""
+        source = getattr(event, "source", None)
+        if getattr(source, "platform", None) != Platform.TELEGRAM:
+            return False
+        chat_id = getattr(source, "chat_id", None)
+        message_id = getattr(event, "message_id", None)
+        if not chat_id or not message_id:
+            return False
+        adapter = self.adapters.get(source.platform)
+        set_reaction = getattr(adapter, "_set_reaction", None)
+        if set_reaction is None:
+            return False
+        try:
+            return bool(await set_reaction(chat_id, message_id, "\U0001f44d"))
+        except Exception:
+            logger.debug("Telegram reset reaction ack failed", exc_info=True)
+            return False
+
+    async def _handle_reset_command(self, event: MessageEvent) -> Union[str, EphemeralReply, None]:
         """Handle /new or /reset command."""
         source = event.source
         
@@ -9130,6 +9177,10 @@ class GatewayRunner:
             _tip_line = t("gateway.reset.tip", tip=get_random_tip())
         except Exception:
             _tip_line = ""
+
+        if source.platform == Platform.TELEGRAM:
+            await self._ack_telegram_reset_with_reaction(event)
+            return None
 
         if session_info:
             return EphemeralReply(f"{header}\n\n{session_info}{_tip_line}")
@@ -14040,7 +14091,7 @@ class GatewayRunner:
             metadata = {"thread_id": thread_id} if thread_id else None
             result = await adapter.send(
                 str(chat_id),
-                "♻ Gateway restarted successfully. Your session continues.",
+                _hermes_lifecycle_line("up"),
                 metadata=metadata,
             )
             # adapter.send() catches provider errors (e.g. "Chat not found")
@@ -14081,7 +14132,7 @@ class GatewayRunner:
         """
         delivered: set[tuple[str, str, Optional[str]]] = set()
         skipped = skip_targets or set()
-        message = "♻️ Gateway online — Hermes is back and ready."
+        message = _hermes_lifecycle_line("up")
 
         for platform, adapter in self.adapters.items():
             home = self.config.get_home_channel(platform)

@@ -412,6 +412,34 @@ DANGEROUS_PATTERNS = [
     # into a single -X token. Catches the same threat class.
     (r'\bsudo\b[^;|&\n]*?\s+-[a-z]*[sa][a-z]*\b',
      "sudo with combined-flag privilege escalation"),
+    # --- Local additions (post-update-patches.py, Change 1) ----------------
+    # tmux: write-side ops. Reading (capture-pane, list-*, show-*) stays free.
+    (r'\btmux\s+send-keys\b',
+        "tmux send-keys (acts in another session)"),
+    (r'\btmux\s+(kill-session|kill-server|kill-pane|kill-window)\b',
+        "tmux kill (destroys session/pane)"),
+    (r'\btmux\s+(new-session|new-window|split-window|respawn-(pane|window))\b',
+        "tmux create/respawn (spawns process in another session)"),
+    # crontab: mutating subcommands. Reading (crontab -l) stays free.
+    (r'\bcrontab\s+(-e|-r|-i|-R|--remove)\b',
+        "crontab edit/remove"),
+    (r'\bcrontab\s+[^-]\S+',
+        "crontab install from file"),
+    # systemctl: existing pattern catches stop/restart/disable/mask. Add the
+    # rest of the mutating verbs; status/cat/is-active stay free.
+    (r'\bsystemctl\s+(-[^\s]+\s+)*(enable|reload|daemon-reload|set-property)\b',
+        "systemctl enable/reload (modifies unit state)"),
+    # Package managers: install/remove operations.
+    (r'\b(apt|apt-get|dpkg)\s+(install|remove|purge|reinstall|--install|-i)\b',
+        "apt/dpkg install or remove"),
+    (r'\b(pip|pip3)\s+install\b',
+        "pip install"),
+    (r'\bnpm\s+(install|i|uninstall|remove|rm)\b',
+        "npm install/remove"),
+    # Hermes-internal mutation that should never happen without approval.
+    (r'\bhermes\s+(curator|skills|memory|config)\s+(add|remove|create|delete|set|pin|unpin|update|reset|rotate|reload|rm|sync|init|enable|disable)\b',
+        "hermes CLI mutation"),
+    # --- end local additions ------------------------------------------------
 ]
 
 

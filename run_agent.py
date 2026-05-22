@@ -43,6 +43,28 @@ logger = logging.getLogger(__name__)
 import os
 import random
 import re
+
+
+# --- Hermes preflight-compression chat line (in-voice, varied) ------------
+# When the session hits its compression threshold, Hermes used to emit a
+# robotic "📦 Preflight compression: ~N tokens >= M threshold. This may take
+# a moment." into chat.  Replaced with a short, varied, in-voice line.  The
+# full detail is still logged via logger.info() right above the call site.
+# (Re-applied by post-update-patches.py after `hermes update`.)
+_HERMES_PREFLIGHT_LINES = [
+    "hang on, trimming my notes. one sec.",
+    "ok pause, brain's getting full. compressing real quick.",
+    "hold up, taking notes on what we've said so far.",
+    "one sec, condensing what we just covered.",
+    "brb, mentally filing this conversation.",
+    "you talk a lot. give me a sec to consolidate.",
+]
+
+
+def _hermes_preflight_line() -> str:
+    """Return a random in-voice line for the preflight-compression event."""
+    return random.choice(_HERMES_PREFLIGHT_LINES)
+
 import ssl
 import sys
 import tempfile

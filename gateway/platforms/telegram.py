@@ -15,6 +15,7 @@ import os
 import tempfile
 import html as _html
 import re
+import subprocess
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any
 
@@ -4742,6 +4743,97 @@ class TelegramAdapter(BasePlatformAdapter):
         """
         return getattr(update, "effective_message", None) or getattr(update, "message", None)
 
+    def _tmux_proposal_command(self, text: Optional[str]) -> Optional[tuple[str, str]]:
+        """Parse direct Telegram tmux proposal commands.
+
+        This bypasses model mediation only for the small approval vocabulary
+        Chase explicitly requested: approve/send/deny/status tmux <8-hex-id>.
+        Marker: _tmux_proposal_command direct router.
+        """
+        candidate = (text or "").strip()
+        match = re.fullmatch(
+            r"(?i)(approve|send|deny|status|show)\s+tmux(?:\s+proposal)?\s+([0-9a-f]{8})",
+            candidate,
+        )
+        if not match:
+            return None
+        verb = match.group(1).lower()
+        if verb == "show":
+            verb = "status"
+        return verb, match.group(2).lower()
+
+    async def _run_tmux_proposal_command(self, verb: str, proposal_id: str) -> tuple[int, str]:
+        script = "/root/.hermes/scripts/tmux-propose.py"
+        if verb in {"approve", "send"}:
+            commands = [[script, "approve", "--id", proposal_id], [script, "send", "--id", proposal_id]]
+        elif verb == "deny":
+            commands = [[script, "deny", "--id", proposal_id]]
+        elif verb == "status":
+            commands = [[script, "status", "--id", proposal_id]]
+        else:
+            return 64, f"unsupported tmux proposal command: {verb}"
+
+        outputs: list[str] = []
+        final_rc = 0
+        for cmd in commands:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=30)
+            except asyncio.TimeoutError:
+                return 70, f"tmux proposal {proposal_id} timed out"
+            except Exception as exc:
+                return 70, f"tmux proposal {proposal_id} failed: {exc}"
+            stdout = stdout_b.decode(errors="replace").strip()
+            stderr = stderr_b.decode(errors="replace").strip()
+            if stdout:
+                outputs.append(stdout)
+            if stderr:
+                outputs.append(stderr)
+            final_rc = int(proc.returncode or 0)
+            if final_rc != 0:
+                if verb == "send" and cmd[1] == "approve":
+                    continue
+                return final_rc, "\n".join(outputs)[-3500:]
+        return final_rc, "\n".join(outputs)[-3500:]
+
+    async def _maybe_handle_tmux_proposal_command(self, msg: Message) -> bool:
+        parsed = self._tmux_proposal_command(self._clean_bot_trigger_text(getattr(msg, "text", None)))
+        if not parsed:
+            return False
+        verb, proposal_id = parsed
+        user = getattr(msg, "from_user", None)
+        chat = getattr(msg, "chat", None)
+        user_id = str(getattr(user, "id", "") or "")
+        chat_id = str(getattr(chat, "id", "") or "")
+        chat_type = str(getattr(chat, "type", "dm") or "dm")
+        thread_id = getattr(msg, "message_thread_id", None)
+        user_name = getattr(user, "username", None) or getattr(user, "full_name", None)
+        if not self._is_callback_user_authorized(
+            user_id,
+            chat_id=chat_id,
+            chat_type=chat_type,
+            thread_id=str(thread_id) if thread_id is not None else None,
+            user_name=user_name,
+        ):
+            await msg.reply_text("Not authorized for tmux proposal commands.")
+            return True
+
+        rc, output = await self._run_tmux_proposal_command(verb, proposal_id)
+        if verb in {"approve", "send"} and rc == 0:
+            reply = f"tmux proposal {proposal_id} approved and sent."
+        elif verb == "deny" and rc == 0:
+            reply = f"tmux proposal {proposal_id} denied."
+        elif verb == "status" and rc == 0:
+            reply = f"tmux proposal {proposal_id}:\n{output}"
+        else:
+            reply = f"tmux proposal {proposal_id} {verb} failed rc={rc}:\n{output}"
+        await msg.reply_text(reply[:3900])
+        return True
+
     async def _handle_text_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle incoming text messages.
 
@@ -4755,6 +4847,8 @@ class TelegramAdapter(BasePlatformAdapter):
         if not self._should_process_message(msg):
             if self._should_observe_unmentioned_group_message(msg):
                 self._observe_unmentioned_group_message(msg, MessageType.TEXT, update_id=update.update_id)
+            return
+        if await self._maybe_handle_tmux_proposal_command(msg):
             return
         await self._ensure_forum_commands(update.message)
 

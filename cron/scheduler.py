@@ -44,6 +44,29 @@ from hermes_time import now as _hermes_now
 logger = logging.getLogger(__name__)
 
 
+# --- cron_memory local patch ------------------------------------------------
+# Record cron messages that are actually delivered so normal chat turns can
+# recall them for 48 hours without a visible tool call.
+def _record_cron_memory_delivery(job: dict, content: str, *, success: bool, delivery_error: Optional[str] = None) -> None:
+    if not content or content.strip().upper() == "[SILENT]":
+        return
+    try:
+        scripts_dir = get_hermes_home() / "scripts"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        import cron_memory as _cron_memory  # type: ignore
+        _cron_memory.record_delivery(
+            job,
+            content,
+            success=success,
+            delivery_error=delivery_error,
+            delivered=delivery_error is None,
+            source="scheduler",
+        )
+    except Exception as exc:
+        logger.debug("cron_memory: failed to record cron delivery for job %s: %s", job.get("id"), exc)
+
+
 class CronPromptInjectionBlocked(Exception):
     """Raised by _build_job_prompt when the fully-assembled prompt trips the
     injection scanner. Caught in run_job so the operator sees a clean
@@ -1886,6 +1909,12 @@ def tick(verbose: bool = True, adapters=None, loop=None) -> int:
                     except Exception as de:
                         delivery_error = str(de)
                         logger.error("Delivery failed for job %s: %s", job["id"], de)
+                    _record_cron_memory_delivery(
+                        job,
+                        deliver_content,
+                        success=success,
+                        delivery_error=delivery_error,
+                    )
 
                 # Treat empty final_response as a soft failure so last_status
                 # is not "ok" — the agent ran but produced nothing useful.

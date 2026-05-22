@@ -1029,6 +1029,10 @@ _PLAINTEXT_GATEWAY_RESTART_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^(?:please\s+)?restart\s+hermes[.!?\s]*$", re.IGNORECASE),
 )
 
+_PLAINTEXT_SESSION_RESET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^(?:new|reset)[.!?\s]*$", re.IGNORECASE),
+)
+
 
 def coerce_plaintext_gateway_command(event: "MessageEvent") -> None:
     """Rewrite a tiny set of DM plaintext admin phrases into slash commands.
@@ -1050,6 +1054,10 @@ def coerce_plaintext_gateway_command(event: "MessageEvent") -> None:
         source = getattr(event, "source", None)
         if getattr(source, "chat_type", None) != "dm":
             return
+        for pattern in _PLAINTEXT_SESSION_RESET_PATTERNS:
+            if pattern.match(text):
+                event.text = "/new"
+                return
         for pattern in _PLAINTEXT_GATEWAY_RESTART_PATTERNS:
             if pattern.match(text):
                 event.text = "/restart"

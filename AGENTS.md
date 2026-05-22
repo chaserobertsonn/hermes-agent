@@ -13,6 +13,12 @@ source .venv/bin/activate   # or: source venv/bin/activate
 `$HOME/.hermes/hermes-agent/venv` (for worktrees that share a venv with the
 main checkout).
 
+## Chase tmux handoff alerts
+
+When Hermes sends work into another tmux session, use `/root/.hermes/scripts/tmux-propose.py queue` and speak as Hermes in the target prompt. Hermes-origin proposals are visibly prefixed with `This is Hermes. Sent from Hermes.` by default. The completion hook only treats a handoff as Hermes-owned after Chase approves it, `tmux-propose.py send` sends it, and that marker is present in the actual prompt.
+
+Manual terminal work must stay quiet. If a human queues something with `tmux-propose.py`, pass `--origin manual` so no Hermes handoff tracking or completion alert fires.
+
 ## Project Structure
 
 File counts shift constantly — don't treat the tree below as exhaustive.
