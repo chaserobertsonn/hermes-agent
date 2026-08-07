@@ -1961,6 +1961,7 @@ class SlackAdapter(BasePlatformAdapter):
         is_mentioned = bot_uid and f"<@{bot_uid}>" in routing_text
         event_thread_ts = event.get("thread_ts")
         is_thread_reply = bool(event_thread_ts and event_thread_ts != ts)
+        member_mention_authorized = False
 
         if not is_dm and bot_uid:
             # Check allowed channels — if set, only respond in these channels (whitelist)
@@ -1968,6 +1969,20 @@ class SlackAdapter(BasePlatformAdapter):
             if allowed_channels and channel_id not in allowed_channels:
                 logger.debug("[Slack] Ignoring message in non-allowed channel: %s", channel_id)
                 return
+
+            # Selected private channels may allow any verified human channel
+            # member to start an interaction by explicitly mentioning the bot.
+            # The same member may continue in that resulting thread without
+            # being added to the global Slack user allowlist.
+            member_mention_authorized = await self._slack_member_mention_authorized(
+                event=event,
+                channel_id=channel_id,
+                user_id=user_id,
+                bot_uid=bot_uid,
+                is_mentioned=bool(is_mentioned),
+                is_thread_reply=is_thread_reply,
+                thread_ts=event_thread_ts,
+            )
 
             if channel_id in self._slack_free_response_channels():
                 pass  # Free-response channel — always process
@@ -1991,7 +2006,7 @@ class SlackAdapter(BasePlatformAdapter):
                         user_id=user_id,
                     )
                 )
-                if not reply_to_bot_thread and not in_mentioned_thread and not has_session:
+                if not member_mention_authorized and not reply_to_bot_thread and not in_mentioned_thread and not has_session:
                     return
 
         if is_mentioned:
@@ -2227,6 +2242,9 @@ class SlackAdapter(BasePlatformAdapter):
             reply_to_text=reply_to_text,
             auto_skill=_auto_skill,
         )
+
+        if member_mention_authorized:
+            event["_hermes_slack_member_mention_authorized"] = True
 
         # Only react when bot is directly addressed (DM or @mention).
         # In listen-all channels (require_mention=false), reacting to every
@@ -3009,6 +3027,140 @@ class SlackAdapter(BasePlatformAdapter):
         if s:
             return {part.strip() for part in s.split(",") if part.strip()}
         return set()
+
+    def _slack_member_mention_channels(self) -> set:
+        """Channels where verified members may authorize themselves by mention.
+
+        This is intentionally separate from ``allowed_channels`` and
+        ``free_response_channels``. It grants no DM access and does not make
+        unmentioned channel chatter actionable.
+        """
+        raw = self.config.extra.get("member_mention_channels")
+        if raw is None:
+            raw = os.getenv("SLACK_MEMBER_MENTION_CHANNELS", "")
+        if isinstance(raw, list):
+            return {str(part).strip() for part in raw if str(part).strip()}
+        value = str(raw).strip() if raw is not None else ""
+        return {part.strip() for part in value.split(",") if part.strip()}
+
+    async def _slack_user_is_channel_member(
+        self, *, channel_id: str, user_id: str
+    ) -> bool:
+        """Prove current Slack channel membership, failing closed on errors."""
+        if not channel_id or not user_id:
+            return False
+        client = self._get_client(channel_id)
+        cursor = ""
+        try:
+            while True:
+                kwargs: Dict[str, Any] = {"channel": channel_id, "limit": 200}
+                if cursor:
+                    kwargs["cursor"] = cursor
+                response = await client.conversations_members(**kwargs)
+                if not response.get("ok"):
+                    logger.warning(
+                        "[Slack] Cannot verify member-mention authorization in %s: %s",
+                        channel_id,
+                        response.get("error", "unknown_error"),
+                    )
+                    return False
+                if user_id in set(response.get("members") or []):
+                    return True
+                cursor = str(
+                    (response.get("response_metadata") or {}).get("next_cursor") or ""
+                )
+                if not cursor:
+                    return False
+        except Exception as exc:
+            logger.warning(
+                "[Slack] Member lookup failed for member-mention authorization in %s: %s",
+                channel_id,
+                exc,
+            )
+            return False
+
+    async def _slack_thread_has_prior_user_mention(
+        self,
+        *,
+        channel_id: str,
+        thread_ts: str,
+        user_id: str,
+        bot_uid: str,
+        current_ts: str,
+    ) -> bool:
+        """Verify that this same user previously mentioned the bot in-thread."""
+        client = self._get_client(channel_id)
+        cursor = ""
+        try:
+            while True:
+                kwargs: Dict[str, Any] = {
+                    "channel": channel_id,
+                    "ts": thread_ts,
+                    "limit": 200,
+                }
+                if cursor:
+                    kwargs["cursor"] = cursor
+                response = await client.conversations_replies(**kwargs)
+                if not response.get("ok"):
+                    logger.warning(
+                        "[Slack] Cannot verify member-mention thread authorization in %s: %s",
+                        channel_id,
+                        response.get("error", "unknown_error"),
+                    )
+                    return False
+                for message in response.get("messages") or []:
+                    if message.get("ts") == current_ts:
+                        continue
+                    if message.get("user") != user_id:
+                        continue
+                    if message.get("bot_id") or message.get("subtype") == "bot_message":
+                        continue
+                    if f"<@{bot_uid}>" in str(message.get("text") or ""):
+                        return True
+                cursor = str(
+                    (response.get("response_metadata") or {}).get("next_cursor") or ""
+                )
+                if not cursor:
+                    return False
+        except Exception as exc:
+            logger.warning(
+                "[Slack] Thread lookup failed for member-mention authorization in %s: %s",
+                channel_id,
+                exc,
+            )
+            return False
+
+    async def _slack_member_mention_authorized(
+        self,
+        *,
+        event: dict,
+        channel_id: str,
+        user_id: str,
+        bot_uid: str,
+        is_mentioned: bool,
+        is_thread_reply: bool,
+        thread_ts: Optional[str],
+    ) -> bool:
+        """Authorize a verified human member's mention or same-user follow-up."""
+        if channel_id not in self._slack_member_mention_channels():
+            return False
+        if event.get("bot_id") or event.get("subtype") == "bot_message":
+            return False
+        if not is_mentioned and not (is_thread_reply and thread_ts):
+            return False
+        if not await self._slack_user_is_channel_member(
+            channel_id=channel_id, user_id=user_id
+        ):
+            return False
+        if is_mentioned:
+            return True
+        return await self._slack_thread_has_prior_user_mention(
+            channel_id=channel_id,
+            thread_ts=str(thread_ts),
+            user_id=user_id,
+            bot_uid=bot_uid,
+            current_ts=str(event.get("ts") or ""),
+        )
 
     def _slack_allowed_channels(self) -> set:
         """Return the whitelist of channel IDs the bot will respond in.

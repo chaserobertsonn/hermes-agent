@@ -917,6 +917,11 @@ def load_gateway_config() -> GatewayConfig:
                     if isinstance(frc, list):
                         frc = ",".join(str(v) for v in frc)
                     os.environ["SLACK_FREE_RESPONSE_CHANNELS"] = str(frc)
+                mmc = slack_cfg.get("member_mention_channels")
+                if mmc is not None and not os.getenv("SLACK_MEMBER_MENTION_CHANNELS"):
+                    if isinstance(mmc, list):
+                        mmc = ",".join(str(v) for v in mmc)
+                    os.environ["SLACK_MEMBER_MENTION_CHANNELS"] = str(mmc)
                 if "reactions" in slack_cfg and not os.getenv("SLACK_REACTIONS"):
                     os.environ["SLACK_REACTIONS"] = str(slack_cfg["reactions"]).lower()
                 # allowed_channels: if set, bot ONLY responds in these channels (whitelist)

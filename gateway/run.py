@@ -2879,7 +2879,7 @@ class GatewayRunner:
         # creating a session.  The busy path must enforce the same check;
         # otherwise unauthorized users in shared threads (Slack/Telegram/Discord)
         # can inject messages into an active session they don't own.
-        if not self._is_user_authorized(event.source):
+        if not self._is_event_user_authorized(event):
             logger.warning(
                 "Dropping message from unauthorized user in active session: "
                 "user=%s (%s), platform=%s, session=%s",
@@ -6348,6 +6348,20 @@ class GatewayRunner:
 
         return bool(check_ids & allowed_ids)
 
+    def _is_event_user_authorized(self, event: MessageEvent) -> bool:
+        """Apply normal auth plus trusted adapter-level event authorization."""
+        if self._is_user_authorized(event.source):
+            return True
+        source = event.source
+        raw = event.raw_message
+        return bool(
+            source
+            and source.platform == Platform.SLACK
+            and source.chat_type == "group"
+            and isinstance(raw, dict)
+            and raw.get("_hermes_slack_member_mention_authorized") is True
+        )
+
     def _get_unauthorized_dm_behavior(self, platform: Optional[Platform]) -> str:
         """Return how unauthorized DMs should be handled for a platform.
 
@@ -6516,10 +6530,10 @@ class GatewayRunner:
             # chat-scoped allowlist (e.g. TELEGRAM_GROUP_ALLOWED_CHATS
             # authorizes every member of the listed chat regardless of
             # sender). Defer to _is_user_authorized so that path runs.
-            if not self._is_user_authorized(source):
+            if not self._is_event_user_authorized(event):
                 logger.debug("Ignoring message with no user_id from %s", source.platform.value)
                 return None
-        elif not self._is_user_authorized(source):
+        elif not self._is_event_user_authorized(event):
             logger.warning("Unauthorized user: %s (%s) on %s", source.user_id, source.user_name, source.platform.value)
             # In DMs: offer pairing code. In groups: silently ignore.
             if source.chat_type == "dm" and self._get_unauthorized_dm_behavior(source.platform) == "pair":
