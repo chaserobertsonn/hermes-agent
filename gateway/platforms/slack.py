@@ -2671,6 +2671,7 @@ class SlackAdapter(BasePlatformAdapter):
                 is_parent = msg_ts == thread_ts
                 is_bot = bool(msg.get("bot_id")) or msg.get("subtype") == "bot_message"
                 msg_user = msg.get("user", "")
+                msg_text = msg.get("text", "").strip()
 
                 # Identify "our own" bot for this workspace (multi-workspace safe).
                 msg_team = msg.get("team") or team_id
@@ -2680,16 +2681,23 @@ class SlackAdapter(BasePlatformAdapter):
                     else None
                 ) or self._bot_user_id
 
-                # Exclude only our own prior bot replies (circular context).
+                # Exclude our own prior conversational replies (circular
+                # context), but keep bridge-posted source events. Quo/Gmail
+                # bridge events use this bot identity and carry the raw
+                # customer or team text under an explicit transport prefix;
+                # dropping them makes the agent forget the actual conversation.
                 # Keep:
                 #   - the thread parent even if it was posted by a bot
                 #     (e.g. a cron job summary we are now replying to);
                 #   - other bots' child messages (useful third-party context).
+                #   - our bridge source events (💬 inbound, ↪️ outbound, 📞 call).
+                is_bridge_source_event = msg_text.startswith(("💬 ", "↪️ ", "📞 "))
                 if (
                     is_bot
                     and not is_parent
                     and self_bot_uid
                     and msg_user == self_bot_uid
+                    and not is_bridge_source_event
                 ):
                     continue
 

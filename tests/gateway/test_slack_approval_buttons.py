@@ -404,6 +404,40 @@ class TestSlackThreadContext:
         assert "Current" not in context
 
     @pytest.mark.asyncio
+    async def test_fetch_thread_context_keeps_self_bot_bridge_source_events(self):
+        """Quo/Gmail bridge events share the bot identity but are source
+        evidence, not conversational self-replies. They must remain visible
+        on later human turns in the same Slack thread."""
+        adapter = _make_adapter()
+        mock_client = adapter._team_clients["T1"]
+        mock_client.conversations_replies = AsyncMock(return_value={
+            "messages": [
+                {"ts": "1000.0", "user": "U1", "text": "Parent"},
+                {
+                    "ts": "1000.1",
+                    "bot_id": "B_SELF",
+                    "user": "U_BOT",
+                    "text": "💬 I got both my listings scheduled online.",
+                },
+                {
+                    "ts": "1000.2",
+                    "bot_id": "B_SELF",
+                    "user": "U_BOT",
+                    "text": "✏️ Draft reply: Glad you got it sorted!",
+                },
+                {"ts": "1000.3", "user": "U1", "text": "Current"},
+            ]
+        })
+        adapter._user_name_cache = {"U1": "Alice"}
+
+        context = await adapter._fetch_thread_context(
+            channel_id="C1", thread_ts="1000.0", current_ts="1000.3", team_id="T1"
+        )
+
+        assert "I got both my listings scheduled online" in context
+        assert "Glad you got it sorted" not in context
+
+    @pytest.mark.asyncio
     async def test_fetch_thread_context_multi_workspace(self):
         """Self-bot filtering must use the per-workspace bot user id so a
         self-bot id that belongs to a different workspace does not accidentally
