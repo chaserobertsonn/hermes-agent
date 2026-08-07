@@ -1204,12 +1204,15 @@ class MCPServerTask:
         Shutdown takes precedence if both events are set simultaneously.
 
         Periodically sends a lightweight keepalive (``list_tools``) to
-        prevent TCP connections from going stale during long idle
-        periods (#17003).  If the keepalive fails, triggers a reconnect.
+        HTTP transports to prevent TCP connections from going stale during
+        long idle periods (#17003). Stdio transports do not need TCP
+        keepalive, and some stdio MCP servers do not tolerate repeated
+        background ``list_tools`` calls while idle.
         """
         # Keepalive interval in seconds.  Must be shorter than typical
         # LB / NAT idle-timeout (commonly 300-600s).
         _KEEPALIVE_INTERVAL = 180  # 3 minutes
+        keepalive_enabled = bool(self._config.get("url"))
 
         shutdown_task = asyncio.create_task(self._shutdown_event.wait())
         reconnect_task = asyncio.create_task(self._reconnect_event.wait())
@@ -1217,20 +1220,21 @@ class MCPServerTask:
             while True:
                 done, _pending = await asyncio.wait(
                     {shutdown_task, reconnect_task},
-                    timeout=_KEEPALIVE_INTERVAL,
+                    timeout=_KEEPALIVE_INTERVAL if keepalive_enabled else None,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if done:
                     break
 
                 # Timeout — no lifecycle event fired.  Send a keepalive
-                # to exercise the connection and detect stale sockets.
-                if self.session:
+                # to exercise HTTP connections and detect stale sockets.
+                if keepalive_enabled and self.session:
                     try:
-                        await asyncio.wait_for(
-                            self.session.list_tools(),
-                            timeout=30.0,
-                        )
+                        async with self._rpc_lock:
+                            await asyncio.wait_for(
+                                self.session.list_tools(),
+                                timeout=30.0,
+                            )
                     except Exception as exc:
                         logger.warning(
                             "MCP server '%s' keepalive failed, "

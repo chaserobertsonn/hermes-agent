@@ -779,6 +779,63 @@ class TestMCPServerTask:
             mock_read, mock_write,
         )
 
+    def test_stdio_lifecycle_wait_has_no_background_keepalive(self):
+        """Stdio waits indefinitely for lifecycle events without list_tools."""
+        from tools.mcp_tool import MCPServerTask
+
+        async def _test():
+            server = MCPServerTask("stdio_srv")
+            server._config = {"command": "example-mcp"}
+            server.session = MagicMock()
+            server.session.list_tools = AsyncMock()
+            seen_timeouts = []
+
+            async def fake_wait(tasks, *, timeout, return_when):
+                seen_timeouts.append(timeout)
+                server._shutdown_event.set()
+                return {next(iter(tasks))}, set()
+
+            with patch("tools.mcp_tool.asyncio.wait", side_effect=fake_wait):
+                result = await server._wait_for_lifecycle_event()
+
+            assert result == "shutdown"
+            assert seen_timeouts == [None]
+            server.session.list_tools.assert_not_awaited()
+
+        asyncio.run(_test())
+
+    def test_http_lifecycle_keepalive_is_serialized(self):
+        """HTTP keepalive calls list_tools while holding the RPC lock."""
+        from tools.mcp_tool import MCPServerTask
+
+        async def _test():
+            server = MCPServerTask("http_srv")
+            server._config = {"url": "https://mcp.example.test"}
+            server.session = MagicMock()
+            wait_calls = 0
+
+            async def list_tools():
+                assert server._rpc_lock.locked()
+
+            server.session.list_tools = AsyncMock(side_effect=list_tools)
+
+            async def fake_wait(tasks, *, timeout, return_when):
+                nonlocal wait_calls
+                wait_calls += 1
+                assert timeout == 180
+                if wait_calls == 1:
+                    return set(), set(tasks)
+                server._shutdown_event.set()
+                return {next(iter(tasks))}, set()
+
+            with patch("tools.mcp_tool.asyncio.wait", side_effect=fake_wait):
+                result = await server._wait_for_lifecycle_event()
+
+            assert result == "shutdown"
+            server.session.list_tools.assert_awaited_once()
+
+        asyncio.run(_test())
+
     def test_start_connects_and_discovers_tools(self):
         """start() creates a Task that connects, discovers tools, and waits."""
         from tools.mcp_tool import MCPServerTask
