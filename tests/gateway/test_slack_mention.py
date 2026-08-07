@@ -614,6 +614,19 @@ def test_allowed_channels_permits_whitelisted_channel():
     assert _would_process(adapter, channel_id=CHANNEL_ID, mentioned=True) is True
 
 
+def test_allowed_cron_delivery_channel_requires_mention_when_not_free_response():
+    """A cron delivery channel can allow @mentions without becoming free-response."""
+    cron_channel = OTHER_CHANNEL_ID
+    adapter = _make_adapter(
+        allowed_channels=[CHANNEL_ID, cron_channel],
+        free_response_channels=[CHANNEL_ID],
+    )
+
+    assert _would_process(adapter, channel_id=cron_channel, mentioned=True) is True
+    assert _would_process(adapter, channel_id=cron_channel, thread_reply=True, active_session=True) is True
+    assert _would_process(adapter, channel_id=cron_channel, text="unmentioned top level") is False
+
+
 def test_allowed_channels_empty_no_restriction():
     """Empty allowed_channels imposes no restriction (fully backward compatible)."""
     adapter = _make_adapter(allowed_channels="")

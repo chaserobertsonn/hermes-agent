@@ -412,6 +412,7 @@ Behavior:
 
 - Empty / unset → no restriction (fully backward compatible).
 - Non-empty → channel ID must be on the list, or the message is dropped before any other gating (mention requirement, `free_response_channels`, etc.) runs.
+- If a cron or scheduled job delivers into Slack and humans should be able to ask follow-up questions in that delivery channel, include that delivery channel in `allowed_channels`. Do **not** add it to `free_response_channels` unless unmentioned top-level messages should also wake the bot there.
 - Slack channel IDs start with `C` (public), `G` (private), or `D` (DM). Look them up via the Slack UI's "Open channel details" → "About" panel, or via the API.
 
 See also: [admin/user slash command split](../../reference/slash-commands.md#permissions-and-adminuser-split).
