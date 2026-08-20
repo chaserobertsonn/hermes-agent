@@ -2006,7 +2006,27 @@ class SlackAdapter(BasePlatformAdapter):
                         user_id=user_id,
                     )
                 )
-                if not member_mention_authorized and not reply_to_bot_thread and not in_mentioned_thread and not has_session:
+                external_bot_thread = False
+                if (
+                    is_thread_reply
+                    and event_thread_ts
+                    and not member_mention_authorized
+                    and not reply_to_bot_thread
+                    and not in_mentioned_thread
+                    and not has_session
+                ):
+                    external_bot_thread = await self._slack_thread_parent_is_self_bot(
+                        channel_id=channel_id,
+                        thread_ts=event_thread_ts,
+                        bot_uid=bot_uid,
+                    )
+                if (
+                    not member_mention_authorized
+                    and not reply_to_bot_thread
+                    and not in_mentioned_thread
+                    and not has_session
+                    and not external_bot_thread
+                ):
                     return
 
         if is_mentioned:
@@ -3133,6 +3153,50 @@ class SlackAdapter(BasePlatformAdapter):
         except Exception as exc:
             logger.warning(
                 "[Slack] Thread lookup failed for member-mention authorization in %s: %s",
+                channel_id,
+                exc,
+            )
+            return False
+
+    async def _slack_thread_parent_is_self_bot(
+        self,
+        *,
+        channel_id: str,
+        thread_ts: str,
+        bot_uid: str,
+    ) -> bool:
+        """Verify that a thread was started by this Slack bot.
+
+        Out-of-process cron jobs and bridges may post with the same bot token,
+        so their message timestamps are absent from this gateway process's
+        in-memory bot-message timestamp set. Resolve the parent from Slack
+        before ignoring an unmentioned human follow-up.
+        """
+        try:
+            response = await self._get_client(channel_id).conversations_replies(
+                channel=channel_id,
+                ts=thread_ts,
+                limit=1,
+                inclusive=True,
+            )
+            if not response.get("ok"):
+                logger.debug(
+                    "[Slack] Cannot verify external bot thread in %s: %s",
+                    channel_id,
+                    response.get("error", "unknown_error"),
+                )
+                return False
+            messages = response.get("messages") or []
+            if not messages:
+                return False
+            parent = messages[0]
+            return (
+                str(parent.get("ts") or "") == thread_ts
+                and str(parent.get("user") or "") == bot_uid
+            )
+        except Exception as exc:
+            logger.debug(
+                "[Slack] External bot thread lookup failed in %s: %s",
                 channel_id,
                 exc,
             )

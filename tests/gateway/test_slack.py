@@ -77,6 +77,9 @@ def adapter():
     # Mock the Slack app client
     a._app = MagicMock()
     a._app.client = AsyncMock()
+    a._app.client.conversations_replies = AsyncMock(
+        return_value={"ok": True, "messages": []}
+    )
     a._bot_user_id = "U_BOT"
     a._running = True
     # Capture events instead of processing them
@@ -1997,8 +2000,12 @@ class TestThreadReplyHandling:
         a = SlackAdapter(config)
         a._app = MagicMock()
         a._app.client = AsyncMock()
+        a._app.client.conversations_replies = AsyncMock(
+            return_value={"ok": True, "messages": []}
+        )
         a._bot_user_id = "U_BOT"
         a._team_bot_user_ids = {"T_TEAM": "U_BOT"}
+        a._user_name_cache = {"U_BOT": "Demi", "U_USER": "User"}
         a._running = True
         a.handle_message = AsyncMock()
         a.set_session_store(mock_session_store)
@@ -2022,6 +2029,42 @@ class TestThreadReplyHandling:
         }
         await adapter_with_session_store._handle_slack_message(event)
         adapter_with_session_store.handle_message.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_thread_reply_to_external_self_bot_post_is_processed(
+        self, adapter_with_session_store, mock_session_store
+    ):
+        """Cron posts made with Demi's token should accept human follow-ups."""
+        mock_session_store._entries = {}
+        adapter_with_session_store._app.client.conversations_replies = AsyncMock(
+            return_value={
+                "ok": True,
+                "messages": [
+                    {
+                        "ts": "123.000",
+                        "user": "U_BOT",
+                        "bot_id": "B_BOT",
+                        "text": "Night-before auto-send report",
+                    }
+                ],
+            }
+        )
+
+        event = {
+            "text": "Do we really have no shoots tomorrow?",
+            "user": "U_USER",
+            "channel": "C123",
+            "ts": "123.456",
+            "thread_ts": "123.000",
+            "channel_type": "channel",
+            "team": "T_TEAM",
+        }
+
+        await adapter_with_session_store._handle_slack_message(event)
+
+        adapter_with_session_store.handle_message.assert_called_once()
+        msg_event = adapter_with_session_store.handle_message.call_args[0][0]
+        assert "Do we really have no shoots tomorrow?" in msg_event.text
 
     @pytest.mark.asyncio
     async def test_thread_reply_without_mention_with_session_processed(
