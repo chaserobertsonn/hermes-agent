@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -116,6 +117,21 @@ def _image_error_max_dimension(error: Exception) -> Optional[int]:
             except Exception:
                 pass
     text = " ".join(parts).lower()
+    # OpenAI's original/auto detail can reject an image by its 32px patch
+    # count even when it fits the byte and per-side limits. Convert the
+    # reported patch budget to a conservative square bound for the existing
+    # aspect-preserving shrinker. Floor the patch count per side so ceiling
+    # at partial patches cannot put the resized image back over budget.
+    patch_match = re.search(
+        r"\bimage\b.*?\brequires\s+[\d,]+\s+patches after processing,\s*"
+        r"exceeding the limit of\s+([\d,]+)",
+        text,
+        re.DOTALL,
+    )
+    if patch_match:
+        patch_limit = int(patch_match.group(1).replace(",", ""))
+        if patch_limit > 0:
+            return min(8000, 32 * math.isqrt(patch_limit))
     if "image" not in text or "dimension" not in text or "max allowed size" not in text:
         return None
 

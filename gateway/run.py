@@ -466,11 +466,19 @@ def _sanitize_gateway_final_response(platform: Any, text: str) -> str:
     return redacted
 
 
-def _prepare_gateway_status_message(platform: Any, event_type: str, message: str) -> Optional[str]:
+def _prepare_gateway_status_message(
+    platform: Any,
+    event_type: str,
+    message: str,
+    *,
+    defer_provider_errors: bool = False,
+) -> Optional[str]:
     """Filter/sanitize agent status callbacks before platform delivery.
 
     Local/CLI sessions keep the raw diagnostic stream. Messaging gateway
     surfaces should not receive transient auxiliary/compression chatter.
+    Per-turn callers can defer provider lifecycle errors to final delivery;
+    the conversation loop also returns these failures in its final response.
     """
     text = str(message or "").strip()
     if not text:
@@ -482,6 +490,11 @@ def _prepare_gateway_status_message(platform: Any, event_type: str, message: str
     if _TELEGRAM_NOISY_STATUS_RE.search(text):
         return None
     if _looks_like_gateway_provider_error(text):
+        # The conversation loop emits terminal failures as lifecycle status
+        # and returns the same failure as its final response. Let the final
+        # delivery own that notice so chat users receive it only once.
+        if defer_provider_errors and event_type == "lifecycle":
+            return None
         return _gateway_provider_error_reply(text)
     return text
 
@@ -19908,6 +19921,7 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                 source.platform,
                 event_type,
                 message,
+                defer_provider_errors=True,
             )
             if prepared_message is None:
                 logger.debug(

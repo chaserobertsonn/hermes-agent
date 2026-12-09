@@ -223,6 +223,7 @@ _IMAGE_TOO_LARGE_PATTERNS = [
     "image exceeds",        # Anthropic: "image exceeds 5 MB maximum"
     "image too large",      # generic
     "image_too_large",      # error_code variant
+    "patches after processing, exceeding the limit of",  # OpenAI image patch budget
     "image size exceeds",   # variant
     "image dimensions exceed",  # Anthropic: "image dimensions exceed max allowed size: 8000 pixels"
     "dimensions exceed max allowed size",  # Anthropic dimension-cap (wording variant)
